@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#30353c">
+<title>Голосовой отчёт · TEST</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--text:#30353c;--line:#d8dde3;--red:#d74242;--blue:#2f6fed}
+html,body{height:100%;margin:0}
+body{font-family:Arial,Helvetica,sans-serif;background:#fff;color:var(--text);overflow:hidden}
+.card{height:100%;height:100dvh;display:flex;flex-direction:column;min-height:0}
+.head{padding:14px 18px;background:#30353c;color:#fff;display:flex;align-items:center;justify-content:space-between;font-size:16px;font-weight:700}
+.head small{font-size:10px;font-weight:400;opacity:.65}
+.body{padding:16px 18px;flex:1;min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;gap:12px}
+.person{font-size:12px;color:#737b84}
+.state{display:flex;align-items:center;gap:8px;min-height:20px;font-size:13px;color:#737b84;line-height:1.35}
+.dot{width:9px;height:9px;flex:none;border-radius:50%;background:#aab1b8}
+.state.rec{color:#c73939}.state.rec .dot{background:var(--red)}
+.state.error{color:#b52e2e}.state.error .dot{background:#b52e2e}
+textarea{width:100%;height:100%;min-height:0;border:1px solid var(--line);border-radius:8px;padding:12px;font:14px/1.5 Arial,Helvetica,sans-serif;color:var(--text);resize:none;outline:none;overflow-y:auto}
+textarea:focus{border-color:#9da9b6}
+.actions{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:center;justify-items:center;gap:8px;padding:4px 0}
+button{border:0;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;flex:none}
+button:focus-visible{outline:3px solid #8eaff7;outline-offset:3px}
+button:disabled{opacity:.42;cursor:default}
+button svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.clear{height:42px;width:42px;border:1px solid var(--line);background:#fff;color:#737b84;border-radius:50%;justify-self:start}
+.record{height:64px;width:64px;border-radius:50%;background:#30353c;color:white}
+.record.rec{background:var(--red)}
+.record svg{width:28px;height:28px}
+.record .stop{display:none;fill:currentColor;stroke:none}
+.record.rec .mic{display:none}.record.rec .stop{display:block}
+.send{width:54px;height:48px;border-radius:10px;background:var(--blue);color:white;justify-self:end}
+[hidden]{display:none!important}
+@media(max-height:300px){.head{padding:7px 12px}.body{padding:6px 12px;gap:5px}.record{width:46px;height:46px}.clear,.send{height:38px}}
+</style>
+</head>
+<body>
+<section class="card" aria-label="Голосовой отчёт">
+<header class="head"><span>Голосовой отчёт</span><small>TEST</small></header>
+<main class="body">
+<div id="person" class="person" hidden></div>
+<div id="state" class="state" role="status" aria-live="polite"><span class="dot"></span><span id="status">Подключение микрофона…</span></div>
+<textarea id="text" aria-label="Распознанный текст" placeholder="Распознанный текст…" spellcheck="false"></textarea>
+<div class="actions">
+<button id="clear" class="clear" title="Очистить" aria-label="Очистить" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+<button id="record" class="record" title="Запись" aria-label="Запись" type="button"><svg class="mic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg><svg class="stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
+<button id="send" class="send" title="Отправить" aria-label="Отправить" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/></svg></button>
+</div>
+</main>
+</section>
+<script>
+(() => {
+const $=id=>document.getElementById(id);
+const params=new URLSearchParams(location.search);
+const token=params.get('token')||'',employee=params.get('employee')||'';
+const Ctor=window.SpeechRecognition||window.webkitSpeechRecognition;
+const errors={network:'Сервис распознавания недоступен по сети. Нажмите микрофон для повтора.', 'not-allowed':'Разрешите микрофон и нажмите запись.', 'service-not-allowed':'Браузер запретил распознавание речи.', 'audio-capture':'Микрофон недоступен.', 'no-speech':'Речь не обнаружена. Нажмите запись.', 'language-not-supported':'Русский язык недоступен.', aborted:'Запись прервана.'};
+let rec=null,phase='idle',base='',closing=false,sent=false,sendAfterEnd=false,stopTimer=null,restartTimer=null,terminal=false,clearPending=false,hadSpeech=false,manualEdit=false,restartCount=0;
+if(employee){$('person').hidden=false;$('person').textContent='Сотрудник: '+employee;}
+function setState(next,message,error=false){
+ phase=next;
+ const active=next==='starting'||next==='recording';
+ $('state').classList.toggle('rec',active&&!error);
+ $('state').classList.toggle('error',error);
+ $('record').classList.toggle('rec',active);
+ $('record').disabled=closing||sent||next==='stopping';
+ $('record').title=active?'Стоп':'Запись';
+ $('record').setAttribute('aria-label',$('record').title);
+ $('status').textContent=message;
+ refresh();
+}
+function refresh(){
+ const has=!!$('text').value.trim();
+ $('clear').disabled=closing||sent||!has;
+ $('send').disabled=closing||sent||!has||phase==='stopping';
+ $('text').readOnly=sent||phase==='starting'||phase==='recording'||phase==='stopping';
+}
+function cancelTimers(){clearTimeout(stopTimer);clearTimeout(restartTimer);stopTimer=restartTimer=null;}
+function setError(code){
+ terminal=true;cancelTimers();sendAfterEnd=false;
+ setState('idle',errors[code]||('Ошибка распознавания: '+code),true);
+}
+function start(auto=false,continued=false){
+ if(closing||sent||phase!=='idle')return;
+ if(!Ctor){setError('Web Speech API недоступен');return;}
+ terminal=false;clearPending=false;sendAfterEnd=false;
+ if(!continued)restartCount=0;
+ base=$('text').value.trim();hadSpeech=false;
+ const instance=new Ctor();rec=instance;
+ instance.lang='ru-RU';instance.continuous=true;instance.interimResults=true;instance.maxAlternatives=1;
+ instance.onstart=()=>{if(rec===instance&&phase==='starting'&&!terminal)setState('recording','Запись идёт — говорите');};
+ instance.onresult=e=>{
+  if(rec!==instance||terminal||clearPending||sent)return;
+  // Rebuild this recognition session from its current results, not just resultIndex.
+  const chunks=[];for(let i=0;i<e.results.length;i++){const t=String(e.results[i][0]?.transcript||'').trim();if(t)chunks.push(t);}
+  if(chunks.length)hadSpeech=true;
+  $('text').value=[base,...chunks].filter(Boolean).join(' ');
+  $('text').scrollTop=$('text').scrollHeight;refresh();
+ };
+ instance.onerror=e=>{if(rec!==instance||closing||clearPending||terminal)return;setError(e.error||'unknown');};
+ instance.onend=()=>{
+  if(rec!==instance)return;
+  rec=null;cancelTimers();
+  if(closing||sent)return;
+  if(clearPending){clearPending=false;setState('idle','Готов к записи');return;}
+  if(terminal)return; // keep the error visible; never restart on network/permission failure
+  if(sendAfterEnd){sendAfterEnd=false;setState('idle','Запись остановлена');send();return;}
+  if(phase==='recording'&&hadSpeech&&restartCount<3){
+   // Normal service end only; keep draft and cap consecutive automatic restarts.
+   restartCount++;setState('idle','Подключение микрофона…');
+   restartTimer=setTimeout(()=>start(false,true),350);return;
+  }
+  setState('idle',$('text').value.trim()?'Запись остановлена':'Готов к записи');
+ };
+ setState('starting','Подключение микрофона…');
+ try{instance.start();}catch(e){rec=null;setError(e.name||'start');}
+}
+function stop(thenSend=false){
+ if(phase!=='starting'&&phase!=='recording')return;
+ sendAfterEnd=thenSend;setState('stopping','Остановка записи…');
+ const instance=rec;
+ try{instance?.stop();}catch(_){}
+ if(rec!==instance||phase!=='stopping')return;
+ stopTimer=setTimeout(()=>{
+  if(rec!==instance||phase!=='stopping')return;
+  rec=null;try{instance?.abort();}catch(_){}
+  const sendNow=sendAfterEnd;sendAfterEnd=false;
+  setState('idle','Запись остановлена');
+  if(sendNow)send();
+ },1800);
+}
+function clear(){
+ if(sent||closing)return;
+ cancelTimers();sendAfterEnd=false;clearPending=true;terminal=false;base='';manualEdit=false;
+ const instance=rec;rec=null;try{instance?.abort();}catch(_){}
+ $('text').value='';setState('idle','Готов к записи');
+}
+function send(){
+ if(sent||closing||!$('text').value.trim())return;
+ if(phase==='starting'||phase==='recording'){stop(true);return;}
+ if(phase==='stopping')return;
+ cancelTimers();
+ if(!window.opener||window.opener.closed||!token){setState('idle','Нет связи с приложением. Скопируйте текст вручную.',true);$('text').focus();return;}
+ try{
+  window.opener.postMessage({type:'PROJECTS_RAW_VOICE_RESULT',token,text:$('text').value.trim(),source:'github-pages-mic',stt_engine:'browser-web-speech',stt_status:'ready',submit:true},'*');
+  sent=true;setState('idle','Отправлено в приложение');
+  setTimeout(()=>window.close(),450);
+ }catch(_){setState('idle','Не удалось передать текст. Повторите отправку.',true);}
+}
+$('record').addEventListener('click',()=>{
+ cancelTimers();
+ if(phase==='recording'||phase==='starting')stop();else if(phase==='idle')start();
+});
+$('clear').addEventListener('click',clear);
+$('send').addEventListener('click',send);
+$('text').addEventListener('input',()=>{manualEdit=true;refresh();});
+window.addEventListener('beforeunload',()=>{closing=true;cancelTimers();try{rec?.abort();}catch(_){}});
+setState('idle','Подключение микрофона…');
+// Attempt automatic recording once when the app launches the popup; a browser permission block leaves the mic available for a manual retry.
+if(token)start(true);else setState('idle','Готов к записи');
+})();
+</script>
+</body>
+</html>
